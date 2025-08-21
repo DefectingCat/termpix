@@ -1,0 +1,11 @@
+[package]
+name = "termpix"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.99"
+ffmpeg-next = "7.1.0"
+image = "0.25.6"
+termion = "4.0.5"
+clap = { version = "4.5.45", features = ["derive"] }
