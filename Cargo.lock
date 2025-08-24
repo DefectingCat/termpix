@@ -1153,6 +1153,7 @@ dependencies = [
  "clap",
  "ffmpeg-next",
  "image",
+ "rayon",
  "termion",
 ]
 

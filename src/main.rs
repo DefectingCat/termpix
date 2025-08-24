@@ -1,8 +1,10 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use clap::Parser;
+use ffmpeg_next::util::frame::Video;
 use ffmpeg_next::{format::input, media::Type};
+use image::{DynamicImage, GenericImageView, Pixel};
 
 mod cli;
 
@@ -10,6 +12,8 @@ mod cli;
 const DEFAULT_WIDTH: u32 = 80;
 /// 终端默认高度
 const DEFAULT_HEIGHT: u32 = 24;
+// 字符集，从暗到亮
+const ASCII_CHARS: &str = " .,:;ox%#@";
 
 fn main() -> anyhow::Result<()> {
     let args = cli::Args::parse();
@@ -17,7 +21,7 @@ fn main() -> anyhow::Result<()> {
     ffmpeg_next::init().with_context(|| "Failed to initialize ffmpeg")?;
 
     // open video file
-    let ictx = input(&args.input).with_context(|| "Failed to open input file")?;
+    let mut ictx = input(&args.input).with_context(|| "Failed to open input file")?;
     let input = ictx
         .streams()
         .best(Type::Video)
@@ -28,7 +32,7 @@ fn main() -> anyhow::Result<()> {
     // decode
     let codec = ffmpeg_next::codec::context::Context::from_parameters(input.parameters())
         .with_context(|| "Failed to create codec context")?;
-    let decoder = codec
+    let mut decoder = codec
         .decoder()
         .video()
         .with_context(|| "Failed to create decoder")?;
@@ -47,6 +51,40 @@ fn main() -> anyhow::Result<()> {
     let target_height = args.height.unwrap_or(term_height);
     dbg!(target_width, target_height);
 
+    // handle video frames
+    let mut frame_count = 0;
+    let mut last_frame_time = Instant::now();
+
+    for (stream, packet) in ictx.packets() {
+        // 跳过非视频流
+        if stream.index() != video_stream_index {
+            continue;
+        }
+
+        // 发送帧到解码器
+        decoder
+            .send_packet(&packet)
+            .with_context(|| "Failed to send packet")?;
+
+        let mut decoded = Video::empty();
+        // 处理解码器返回的帧
+        while decoder.receive_frame(&mut decoded).is_ok() {
+            // 计算需要等待的时间以维持正确的帧率
+            let elapsed = last_frame_time.elapsed();
+            if elapsed < frame_duration {
+                std::thread::sleep(frame_duration - elapsed);
+            }
+            last_frame_time = Instant::now();
+
+            // 转换视频为 RGB
+            let rgb_frame =
+                convert_to_rgb(&decoded).with_context(|| "Failed to convert frame to RGB")?;
+
+            // 将帧转换为 ascii
+            let ascii_frame = convert_to_ascii(&rgb_frame, target_width, target_height);
+        }
+    }
+
     println!("Hello, world!");
     Ok(())
 }
@@ -62,4 +100,71 @@ fn get_term_size() -> Option<(u32, u32)> {
             None
         }
     }
+}
+
+/// 转换帧为 RGB 格式
+fn convert_to_rgb(frame: &Video) -> anyhow::Result<DynamicImage> {
+    use ffmpeg_next::format::Pixel;
+    use ffmpeg_next::software::scaling::{context::Context, flag::Flags};
+
+    let mut rbg_frame = Video::empty();
+
+    // 创建转换器上下文
+    let mut converter = Context::get(
+        frame.format(),
+        frame.width(),
+        frame.height(),
+        Pixel::RGB24,
+        frame.width(),
+        frame.height(),
+        Flags::BILINEAR,
+    )
+    .with_context(|| "Failed to create converter")?;
+
+    // 转换为 RGB
+    converter
+        .run(frame, &mut rbg_frame)
+        .with_context(|| "Failed to convert frame to RGB")?;
+
+    // 转换为 image 可处理的格式
+    let data = rbg_frame.data(0);
+    let image = DynamicImage::ImageRgb8(
+        image::RgbImage::from_raw(rbg_frame.width(), rbg_frame.height(), data.to_vec())
+            .ok_or(anyhow!("Failed to convert frame to RGB"))?,
+    );
+
+    Ok(image)
+}
+
+/// 转换为 ascii
+fn convert_to_ascii(image: &DynamicImage, width: u32, height: u32) -> String {
+    use rayon::prelude::*;
+
+    // 调整图像大小
+    let resized = image.resize_exact(width, height, image::imageops::FilterType::Nearest);
+
+    // 使用 rayon 处理每一行
+    let rows: Vec<String> = (0..height)
+        .into_par_iter()
+        .map(|y| {
+            let mut row = String::with_capacity(width as usize);
+            for x in 0..width {
+                let pixel = resized.get_pixel(x, y);
+                let (r, g, b, _) = pixel.channels4();
+
+                // 计算灰度值
+                let gray = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) as u8;
+
+                // 将灰度值映射到字符集
+                let char_index = (gray as f32 / 255.0 * (ASCII_CHARS.len() - 1) as f32) as u8;
+                let ascii_char = ASCII_CHARS.chars().nth(char_index as usize).unwrap_or(' ');
+
+                row.push(ascii_char);
+            }
+            row
+        })
+        .collect();
+
+    // 添加换行符
+    rows.join("\n")
 }
