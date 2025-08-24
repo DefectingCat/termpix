@@ -1,3 +1,4 @@
+use std::io;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
@@ -82,6 +83,20 @@ fn main() -> anyhow::Result<()> {
 
             // 将帧转换为 ascii
             let ascii_frame = convert_to_ascii(&rgb_frame, target_width, target_height);
+            clear_terminal().with_context(|| "Failed to clear terminal")?;
+            // println!(
+            //     "视频帧: {}, 尺寸: {}x{}",
+            //     frame_count, target_width, target_height
+            // );
+            println!("{}", ascii_frame);
+
+            frame_count += 1;
+
+            // 检查用户输入
+            // if check_for_quit().with_context(|| "Failed to check for quit")? {
+            //     println!("Quit");
+            //     return Ok(());
+            // }
         }
     }
 
@@ -167,4 +182,26 @@ fn convert_to_ascii(image: &DynamicImage, width: u32, height: u32) -> String {
 
     // 添加换行符
     rows.join("\n")
+}
+
+fn clear_terminal() -> io::Result<()> {
+    use std::io::{self, Write};
+
+    print!("{}", termion::clear::All);
+    print!("{}", termion::cursor::Goto(1, 1));
+    io::stdout().flush()
+}
+
+fn check_for_quit() -> anyhow::Result<bool> {
+    use termion::event::Key;
+    use termion::input::TermRead;
+
+    let stdin = io::stdin();
+    let mut keys = stdin.keys();
+
+    if let Some(Ok(Key::Char('q'))) = keys.next() {
+        return Ok(true);
+    }
+
+    Ok(false)
 }
