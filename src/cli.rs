@@ -8,11 +8,11 @@ pub struct Args {
     pub input: String,
 
     /// 字符宽度（默认：终端宽度）
-    #[arg(short, long)]
+    #[arg(long)]
     pub width: Option<u32>,
 
     /// 字符高度（默认：终端高度）
-    #[arg(short, long)]
+    #[arg(long)]
     pub height: Option<u32>,
 
     /// 播放速度（例如：0.5=半速，2=两倍速）
