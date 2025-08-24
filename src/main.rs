@@ -1,7 +1,7 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, anyhow};
+use anyhow::{Context, anyhow, bail};
 use clap::Parser;
 use ffmpeg_next::util::frame::Video;
 use ffmpeg_next::{format::input, media::Type};
@@ -78,11 +78,13 @@ fn main() -> anyhow::Result<()> {
             last_frame_time = Instant::now();
 
             // 转换视频为 RGB
-            let rgb_frame =
-                convert_to_rgb(&decoded).with_context(|| "Failed to convert frame to RGB")?;
+            // let rgb_frame =
+            //     convert_to_rgb(&decoded).with_context(|| "Failed to convert frame to RGB")?;
+            // // 将帧转换为 ascii
+            // let ascii_frame = convert_to_ascii(&rgb_frame, target_width, target_height);
 
-            // 将帧转换为 ascii
-            let ascii_frame = convert_to_ascii(&rgb_frame, target_width, target_height);
+            let ascii_frame = yuv_to_ascii(&decoded, target_width, target_height)
+                .with_context(|| "Failed to convert frame to ascii")?;
             clear_terminal().with_context(|| "Failed to clear terminal")?;
             // println!(
             //     "视频帧: {}, 尺寸: {}x{}",
@@ -192,16 +194,59 @@ fn clear_terminal() -> io::Result<()> {
     io::stdout().flush()
 }
 
-fn check_for_quit() -> anyhow::Result<bool> {
-    use termion::event::Key;
-    use termion::input::TermRead;
+/// 直接处理 YUV
+fn yuv_to_ascii(frame: &Video, width: u32, height: u32) -> anyhow::Result<String> {
+    use ffmpeg_next::software::scaling::{context::Context, flag::Flags};
+    use rayon::prelude::*;
 
-    let stdin = io::stdin();
-    let mut keys = stdin.keys();
+    // 确保输入帧是YUV格式（大多数视频都是YUV编码）
+    let format = frame.format();
+    // if !format.type_id {
+    //     bail!("Input frame is not YUV");
+    // }
 
-    if let Some(Ok(Key::Char('q'))) = keys.next() {
-        return Ok(true);
-    }
+    // 创建缩放上下文，直接缩放到目标尺寸（保持YUV格式）
+    let mut scaler = Context::get(
+        format,
+        frame.width(),
+        frame.height(),
+        format, // 输出格式保持与输入一致（YUV）
+        width,
+        height,
+        Flags::BILINEAR,
+    )?;
 
-    Ok(false)
+    // 缩放帧到目标尺寸
+    let mut scaled_frame = Video::empty();
+    scaler.run(frame, &mut scaled_frame)?;
+
+    // 提取Y通道（亮度信息）
+    let y_plane = scaled_frame.data(0); // YUV格式中第一个平面通常是Y通道
+    let y_stride = scaled_frame.stride(0); // 每行字节数
+    let width = scaled_frame.width() as usize;
+    let height = scaled_frame.height() as usize;
+
+    // 并行处理每行的亮度数据
+    let rows: Vec<String> = (0..height)
+        .into_par_iter()
+        .map(|y| {
+            let mut row = String::with_capacity(width);
+            // 计算当前行在Y平面中的起始位置
+            let row_start = y * y_stride;
+
+            for x in 0..width {
+                // 获取Y通道值（亮度）
+                let y_value = y_plane[row_start + x];
+
+                // 直接使用亮度值映射到字符集（无需RGB转灰度）
+                let char_index = (y_value as f32 / 255.0 * (ASCII_CHARS.len() - 1) as f32) as usize;
+                let ascii_char = ASCII_CHARS.chars().nth(char_index).unwrap_or(' ');
+
+                row.push(ascii_char);
+            }
+            row
+        })
+        .collect();
+
+    Ok(rows.join("\n"))
 }
