@@ -3,9 +3,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail};
 use clap::Parser;
+use ffmpeg_next::format::Pixel;
 use ffmpeg_next::util::frame::Video;
 use ffmpeg_next::{format::input, media::Type};
-use image::{DynamicImage, GenericImageView, Pixel};
+use image::DynamicImage;
 
 mod cli;
 
@@ -77,14 +78,19 @@ fn main() -> anyhow::Result<()> {
             }
             last_frame_time = Instant::now();
 
-            // 转换视频为 RGB
-            // let rgb_frame =
-            //     convert_to_rgb(&decoded).with_context(|| "Failed to convert frame to RGB")?;
-            // // 将帧转换为 ascii
-            // let ascii_frame = convert_to_ascii(&rgb_frame, target_width, target_height);
+            let format = decoded.format();
+            let ascii_frame = match format {
+                Pixel::YUV420P | Pixel::YUV422P | Pixel::YUV444P | Pixel::YUV444P9 => {
+                    yuv_to_ascii(&decoded, target_width, target_height)
+                        .with_context(|| "Failed to convert frame to ascii")?
+                }
+                Pixel::RGB24 => rgb_to_ascii(&decoded, target_width, target_height)
+                    .with_context(|| "Failed to convert frame to ascii")?,
+                _ => bail!("Input frame is not YUV4"),
+            };
 
-            let ascii_frame = yuv_to_ascii(&decoded, target_width, target_height)
-                .with_context(|| "Failed to convert frame to ascii")?;
+            // let ascii_frame = yuv_to_ascii(&decoded, target_width, target_height)
+            //     .with_context(|| "Failed to convert frame to ascii")?;
             clear_terminal().with_context(|| "Failed to clear terminal")?;
             // println!(
             //     "视频帧: {}, 尺寸: {}x{}",
@@ -102,7 +108,8 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
-    println!("Hello, world!");
+    println!("Done, Total freams: {}", frame_count);
+
     Ok(())
 }
 
@@ -119,10 +126,12 @@ fn get_term_size() -> Option<(u32, u32)> {
     }
 }
 
-/// 转换帧为 RGB 格式
-fn convert_to_rgb(frame: &Video) -> anyhow::Result<DynamicImage> {
+/// 转换为 ascii
+fn rgb_to_ascii(frame: &Video, width: u32, height: u32) -> anyhow::Result<String> {
     use ffmpeg_next::format::Pixel;
     use ffmpeg_next::software::scaling::{context::Context, flag::Flags};
+    use image::{GenericImageView, Pixel as imagePixel};
+    use rayon::prelude::*;
 
     let mut rbg_frame = Video::empty();
 
@@ -150,13 +159,6 @@ fn convert_to_rgb(frame: &Video) -> anyhow::Result<DynamicImage> {
             .ok_or(anyhow!("Failed to convert frame to RGB"))?,
     );
 
-    Ok(image)
-}
-
-/// 转换为 ascii
-fn convert_to_ascii(image: &DynamicImage, width: u32, height: u32) -> String {
-    use rayon::prelude::*;
-
     // 调整图像大小
     let resized = image.resize_exact(width, height, image::imageops::FilterType::Nearest);
 
@@ -167,7 +169,11 @@ fn convert_to_ascii(image: &DynamicImage, width: u32, height: u32) -> String {
             let mut row = String::with_capacity(width as usize);
             for x in 0..width {
                 let pixel = resized.get_pixel(x, y);
-                let (r, g, b, _) = pixel.channels4();
+                // let (r, g, b, _) = pixel.channels4();
+                let channels = pixel.channels();
+                let r = *channels.first().unwrap_or(&0);
+                let g = *channels.get(1).unwrap_or(&0);
+                let b = *channels.get(2).unwrap_or(&0);
 
                 // 计算灰度值
                 let gray = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) as u8;
@@ -183,27 +189,29 @@ fn convert_to_ascii(image: &DynamicImage, width: u32, height: u32) -> String {
         .collect();
 
     // 添加换行符
-    rows.join("\n")
+    Ok(rows.join("\n"))
 }
 
 fn clear_terminal() -> io::Result<()> {
     use std::io::{self, Write};
 
     print!("{}", termion::clear::All);
-    print!("{}", termion::cursor::Goto(1, 1));
+    // print!("{}", termion::cursor::Goto(1, 1));
     io::stdout().flush()
 }
 
 /// 直接处理 YUV
 fn yuv_to_ascii(frame: &Video, width: u32, height: u32) -> anyhow::Result<String> {
+    use ffmpeg_next::format::Pixel;
     use ffmpeg_next::software::scaling::{context::Context, flag::Flags};
     use rayon::prelude::*;
 
     // 确保输入帧是YUV格式（大多数视频都是YUV编码）
     let format = frame.format();
-    // if !format.type_id {
-    //     bail!("Input frame is not YUV");
-    // }
+    match format {
+        Pixel::YUV420P | Pixel::YUV422P | Pixel::YUV444P | Pixel::YUV444P9 => {}
+        _ => bail!("Input frame is not YUV4"),
+    }
 
     // 创建缩放上下文，直接缩放到目标尺寸（保持YUV格式）
     let mut scaler = Context::get(
